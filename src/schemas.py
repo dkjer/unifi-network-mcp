@@ -351,7 +351,7 @@ FIREWALL_POLICY_SCHEMA = {
         },
         "action": {
             "type": "string",
-            "enum": ["accept", "drop", "reject"],
+            "enum": ["ALLOW", "BLOCK", "REJECT"],
             "description": "Policy action",
         },
         "rule_index": {
@@ -422,9 +422,9 @@ FIREWALL_POLICY_CREATE_SCHEMA = {
         },
         "action": {
             "type": "string",
-            "enum": ["accept", "drop", "reject"],
-            "description": "Action for matched traffic (must be lowercase).",
-            "examples": ["drop"],
+            "enum": ["ALLOW", "BLOCK", "REJECT"],
+            "description": "Action for matched traffic.",
+            "examples": ["BLOCK"],
         },
         "index": {
             "type": "integer",
@@ -458,27 +458,22 @@ FIREWALL_POLICY_CREATE_SCHEMA = {
         },
         "connection_state_type": {
             "type": "string",
-            "enum": ["inclusive", "exclusive"],
-            "default": "inclusive",
-            "description": "How connection states are matched.",
-            "examples": ["inclusive"],
+            "enum": ["ALL", "CUSTOM"],
+            "default": "ALL",
+            "description": "How connection states are matched. 'ALL' matches all states, 'CUSTOM' uses connection_states list.",
+            "examples": ["ALL"],
         },
         "connection_states": {
             "type": "array",
             "items": {
                 "type": "string",
-                "enum": ["new", "established", "related", "invalid"],
+                "enum": ["NEW", "ESTABLISHED", "RELATED", "INVALID"],
             },
-            "default": [
-                "new",
-                "established",
-                "related",
-                "invalid",
-            ],  # Default to match all states
-            "description": "Connection states to match.",
-            "examples": [["new", "established", "related", "invalid"]],
+            "default": [],
+            "description": "Connection states to match (used when connection_state_type is 'CUSTOM').",
+            "examples": [["NEW", "ESTABLISHED", "RELATED", "INVALID"]],
         },
-        "source": {  # Structure based on FirewallPolicyEndpoint TypedDict
+        "source": {
             "type": "object",
             "required": [
                 "match_opposite_ports",
@@ -490,62 +485,67 @@ FIREWALL_POLICY_CREATE_SCHEMA = {
                 "match_opposite_ports": {"type": "boolean", "default": False},
                 "matching_target": {
                     "type": "string",
-                    "enum": [
-                        "zone",
-                        "client_macs",
-                        "network_id",
-                        "ip_group_id",
-                        "region",
-                    ],
-                    "description": "How source is matched.",
-                    "examples": ["client_macs"],
+                    "enum": ["ANY", "IP", "MAC", "NETWORK", "IID", "REGION"],
+                    "description": "How source is matched. 'ANY' for all, 'IP' for IP addresses, 'MAC' for MAC addresses, 'NETWORK' for network ID, 'IID' for IP group, 'REGION' for geo region.",
+                    "examples": ["MAC"],
+                },
+                "matching_target_type": {
+                    "type": "string",
+                    "enum": ["SPECIFIC"],
+                    "description": "Target type qualifier (required for non-ANY matching targets).",
+                    "examples": ["SPECIFIC"],
                 },
                 "port_matching_type": {
                     "type": "string",
-                    "enum": ["any", "single_port", "port_range"],
-                    "default": "any",
+                    "enum": ["ANY", "SINGLE_PORT", "PORT_RANGE"],
+                    "default": "ANY",
                     "description": "How ports are matched.",
-                    "examples": ["any"],
+                    "examples": ["ANY"],
                 },
                 "zone_id": {
                     "type": "string",
-                    "description": "Source zone ID (e.g., 'trusted', 'guest', 'iot').",
-                    "examples": ["trusted"],
+                    "description": "Source zone ID.",
                 },
-                "client_macs": {
+                "macs": {
                     "type": "array",
-                    "items": {"type": "string", "format": "mac"},
-                    "description": "Required if matching_target is 'client_macs'.",
+                    "items": {"type": "string"},
+                    "description": "MAC addresses (required if matching_target is 'MAC').",
                     "examples": [["4c:3b:df:2c:c8:c6"]],
                 },
+                "ips": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "IP addresses or CIDRs (required if matching_target is 'IP').",
+                    "examples": [["192.168.1.100"]],
+                },
                 "network_id": {
                     "type": "string",
-                    "description": "Required if matching_target is 'network_id'.",
+                    "description": "Required if matching_target is 'NETWORK'.",
                 },
                 "ip_group_id": {
                     "type": "string",
-                    "description": "Required if matching_target is 'ip_group_id'.",
+                    "description": "Required if matching_target is 'IID'.",
                 },
                 "port": {
                     "type": "string",
-                    "description": "Required if port_matching_type is 'single_port'.",
+                    "description": "Required if port_matching_type is 'SINGLE_PORT'.",
                 },
                 "port_range_start": {
                     "type": "string",
-                    "description": "Required if port_matching_type is 'port_range'.",
+                    "description": "Required if port_matching_type is 'PORT_RANGE'.",
                 },
                 "port_range_end": {
                     "type": "string",
-                    "description": "Required if port_matching_type is 'port_range'.",
+                    "description": "Required if port_matching_type is 'PORT_RANGE'.",
                 },
                 "region": {
                     "type": "string",
-                    "description": "Required if matching_target is 'region'.",
+                    "description": "Required if matching_target is 'REGION'.",
                 },
             },
-            "additionalProperties": True,  # Allow other potential fields
+            "additionalProperties": True,
         },
-        "destination": {  # Structure based on FirewallPolicyEndpoint TypedDict
+        "destination": {
             "type": "object",
             "required": [
                 "match_opposite_ports",
@@ -557,59 +557,74 @@ FIREWALL_POLICY_CREATE_SCHEMA = {
                 "match_opposite_ports": {"type": "boolean", "default": False},
                 "matching_target": {
                     "type": "string",
-                    "enum": [
-                        "zone",
-                        "client_macs",
-                        "network_id",
-                        "ip_group_id",
-                        "region",
-                    ],
-                    "description": "How destination is matched.",
-                    "examples": ["zone"],
+                    "enum": ["ANY", "IP", "MAC", "NETWORK", "IID", "APP", "WEB", "APP_CATEGORY", "REGION"],
+                    "description": "How destination is matched. Destination supports additional targets: 'APP' for applications, 'WEB' for web domains, 'APP_CATEGORY' for app categories.",
+                    "examples": ["IP"],
+                },
+                "matching_target_type": {
+                    "type": "string",
+                    "enum": ["SPECIFIC"],
+                    "description": "Target type qualifier (required for non-ANY matching targets).",
+                    "examples": ["SPECIFIC"],
                 },
                 "port_matching_type": {
                     "type": "string",
-                    "enum": ["any", "single_port", "port_range"],
-                    "default": "any",
+                    "enum": ["ANY", "SINGLE_PORT", "PORT_RANGE"],
+                    "default": "ANY",
                     "description": "How ports are matched.",
-                    "examples": ["any"],
+                    "examples": ["ANY"],
                 },
                 "zone_id": {
                     "type": "string",
-                    "description": "Destination zone ID (e.g., 'wan', 'trusted', 'guest').",
-                    "examples": ["wan"],
+                    "description": "Destination zone ID.",
                 },
-                "client_macs": {
+                "macs": {
                     "type": "array",
-                    "items": {"type": "string", "format": "mac"},
-                    "description": "Required if matching_target is 'client_macs'.",
+                    "items": {"type": "string"},
+                    "description": "MAC addresses (required if matching_target is 'MAC').",
+                },
+                "ips": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "IP addresses or CIDRs (required if matching_target is 'IP').",
+                    "examples": [["192.168.10.72"]],
                 },
                 "network_id": {
                     "type": "string",
-                    "description": "Required if matching_target is 'network_id'.",
+                    "description": "Required if matching_target is 'NETWORK'.",
                 },
                 "ip_group_id": {
                     "type": "string",
-                    "description": "Required if matching_target is 'ip_group_id'.",
+                    "description": "Required if matching_target is 'IID'.",
+                },
+                "web_domains": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Domain names (required if matching_target is 'WEB').",
+                },
+                "web_matching_type": {
+                    "type": "string",
+                    "enum": ["CUSTOM"],
+                    "description": "Web matching type (required if matching_target is 'WEB').",
                 },
                 "port": {
                     "type": "string",
-                    "description": "Required if port_matching_type is 'single_port'.",
+                    "description": "Required if port_matching_type is 'SINGLE_PORT'.",
                 },
                 "port_range_start": {
                     "type": "string",
-                    "description": "Required if port_matching_type is 'port_range'.",
+                    "description": "Required if port_matching_type is 'PORT_RANGE'.",
                 },
                 "port_range_end": {
                     "type": "string",
-                    "description": "Required if port_matching_type is 'port_range'.",
+                    "description": "Required if port_matching_type is 'PORT_RANGE'.",
                 },
                 "region": {
                     "type": "string",
-                    "description": "Required if matching_target is 'region'.",
+                    "description": "Required if matching_target is 'REGION'.",
                 },
             },
-            "additionalProperties": True,  # Allow other potential fields
+            "additionalProperties": True,
         },
         "icmp_typename": {
             "type": "string",
@@ -621,10 +636,10 @@ FIREWALL_POLICY_CREATE_SCHEMA = {
         },
         "ip_version": {
             "type": "string",
-            "enum": ["ipv4", "ipv6", "both"],
-            "default": "ipv4",
+            "enum": ["IPV4", "IPV6", "BOTH"],
+            "default": "BOTH",
             "description": "IP version to apply the rule to.",
-            "examples": ["ipv4"],
+            "examples": ["BOTH"],
         },
         "match_ip_sec": {
             "type": "boolean",
@@ -643,7 +658,7 @@ FIREWALL_POLICY_CREATE_SCHEMA = {
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["always", "specific_time", "disabled"],
+                    "enum": ["ALWAYS", "SPECIFIC_TIME", "DISABLED"],
                 },
                 "repeat_on_days": {
                     "type": "array",
@@ -769,7 +784,6 @@ FIREWALL_POLICY_SIMPLE_SCHEMA = {
     "type": "object",
     "required": [
         "name",
-        "ruleset",
         "action",
         "src",
         "dst",
@@ -792,11 +806,11 @@ FIREWALL_POLICY_SIMPLE_SCHEMA = {
                 "VPN_OUT",
                 "VPN_LOCAL",
             ],
-            "description": "Target firewall ruleset",
+            "description": "Legacy V1 ruleset (optional for V2 zone-based policies)",
         },
         "action": {
             "type": "string",
-            "enum": ["accept", "drop", "reject"],
+            "enum": ["ALLOW", "BLOCK", "REJECT"],
             "description": "Policy action",
         },
         "src": {
@@ -805,12 +819,16 @@ FIREWALL_POLICY_SIMPLE_SCHEMA = {
             "properties": {
                 "type": {
                     "type": "string",
-                    "enum": ["zone", "network", "client_mac", "ip_group"],
+                    "enum": ["zone", "network", "client_mac", "ip", "ip_group"],
                     "description": "Selector type for source",
                 },
                 "value": {
                     "type": "string",
                     "description": "Selector value (name, id, MAC, etc.)",
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Zone name, key, or ID for this endpoint (e.g., 'internal', 'lan', 'restricted', 'iot'). Defaults to 'internal'. Not needed when type is 'zone'.",
                 },
             },
         },
@@ -820,12 +838,16 @@ FIREWALL_POLICY_SIMPLE_SCHEMA = {
             "properties": {
                 "type": {
                     "type": "string",
-                    "enum": ["zone", "network", "client_mac", "ip_group"],
+                    "enum": ["zone", "network", "client_mac", "ip", "ip_group"],
                     "description": "Selector type for destination",
                 },
                 "value": {
                     "type": "string",
                     "description": "Selector value (name, id, MAC, etc.)",
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Zone name, key, or ID for this endpoint (e.g., 'internal', 'lan', 'restricted', 'iot'). Defaults to 'internal'. Not needed when type is 'zone'.",
                 },
             },
         },

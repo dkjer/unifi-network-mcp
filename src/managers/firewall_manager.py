@@ -695,7 +695,7 @@ class FirewallManager:
         if not await self._connection.ensure_connected():
             return []
         try:
-            api_request = ApiRequestV2(method="get", path="/firewall/zones")
+            api_request = ApiRequestV2(method="get", path="/firewall/zone")
             resp = await self._connection.request(api_request)
             data = resp if isinstance(resp, list) else resp.get("data", []) if isinstance(resp, dict) else []
             self._connection._update_cache(cache_key, data)

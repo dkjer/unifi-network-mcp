@@ -362,18 +362,17 @@ async def create_firewall_policy(policy_data: Dict[str, Any], confirm: bool = Fa
         return {"success": False, "error": f"Validation Error: {error_msg}"}
     # --- End Validation ---
 
-    # Enforce lowercase action (Validator might also handle this depending on schema definition)
+    # Validate action value (schema enforces ALLOW/BLOCK/REJECT)
     action = validated_data.get("action", "")
-    if not isinstance(action, str) or action.lower() not in [
-        "accept",
-        "drop",
-        "reject",
+    if not isinstance(action, str) or action.upper() not in [
+        "ALLOW",
+        "BLOCK",
+        "REJECT",
     ]:
-        # This check might be redundant if the validator enforces enum values
-        error = f"Invalid 'action' after validation: '{action}'. Must be one of 'accept', 'drop', 'reject' (lowercase)."
+        error = f"Invalid 'action' after validation: '{action}'. Must be one of 'ALLOW', 'BLOCK', 'REJECT'."
         logger.warning(error)
         return {"success": False, "error": error}
-    validated_data["action"] = action.lower()  # Normalize in the validated data
+    validated_data["action"] = action.upper()  # Normalize to uppercase for API
 
     # Use the validated and potentially cleaned/defaulted data
     policy_data_to_send = validated_data
@@ -608,15 +607,40 @@ async def create_simple_firewall_policy(policy: Dict[str, Any], confirm: bool = 
     pol = validated  # rename for brevity
 
     # --- Step 2: translate src/dst selectors into UniFi endpoint structure --
+    # Pre-fetch zones for endpoint resolution
+    all_zones = await firewall_manager.get_firewall_zones()
+
+    async def _resolve_zone_id(zone_hint: str) -> str:
+        """Resolve a zone name, key, or ID to the actual zone _id."""
+        hint = zone_hint.strip().lower()
+        for z in all_zones:
+            if z.get("_id") == zone_hint:
+                return zone_hint
+            if z.get("name", "").lower() == hint:
+                return z["_id"]
+            zk = z.get("zone_key")
+            if zk and zk.lower() == hint:
+                return z["_id"]
+        # If it looks like a hex ID, pass through (may be valid)
+        if len(zone_hint) == 24 and all(c in "0123456789abcdef" for c in zone_hint):
+            return zone_hint
+        # Convenience aliases
+        aliases = {"lan": "internal", "wan": "external", "guest": "hotspot", "iot": "restricted", "cameras": "restricted"}
+        if hint in aliases:
+            return await _resolve_zone_id(aliases[hint])
+        raise ValueError(f"Zone '{zone_hint}' not found. Available: {[z.get('name') for z in all_zones]}")
+
     async def _resolve_endpoint(ep: Dict[str, str]) -> Dict[str, Any]:
         etype = ep["type"].lower()
         value = ep["value"].strip()
+        zone_hint = ep.get("zone", "internal")  # default to Internal zone
+        zone_id = await _resolve_zone_id(zone_hint)
         base = {
             "match_opposite_ports": False,
-            "port_matching_type": "any",
+            "port_matching_type": "ANY",
         }
         if etype == "zone":
-            return {**base, "matching_target": "zone", "zone_id": value.lower()}
+            return {**base, "matching_target": "ANY", "zone_id": await _resolve_zone_id(value)}
         if etype == "network":
             # Accept network name or id
             networks = await network_manager.get_networks()
@@ -628,23 +652,34 @@ async def create_simple_firewall_policy(policy: Dict[str, Any], confirm: bool = 
                 raise ValueError(f"Network '{value}' not found")
             return {
                 **base,
-                "matching_target": "network_id",
+                "matching_target": "NETWORK",
+                "matching_target_type": "SPECIFIC",
                 "network_id": net["_id"],
-                "zone_id": "lan",  # network selectors still need zone for API; default lan
+                "zone_id": zone_id,
             }
         if etype == "client_mac":
             return {
                 **base,
-                "matching_target": "client_macs",
-                "client_macs": [value.lower()],
-                "zone_id": "lan",
+                "matching_target": "MAC",
+                "matching_target_type": "SPECIFIC",
+                "macs": [value.lower()],
+                "zone_id": zone_id,
+            }
+        if etype == "ip":
+            return {
+                **base,
+                "matching_target": "IP",
+                "matching_target_type": "SPECIFIC",
+                "ips": [value],
+                "zone_id": zone_id,
             }
         if etype == "ip_group":
             return {
                 **base,
-                "matching_target": "ip_group_id",
+                "matching_target": "IID",
+                "matching_target_type": "SPECIFIC",
                 "ip_group_id": value,
-                "zone_id": "lan",
+                "zone_id": zone_id,
             }
         raise ValueError(f"Unsupported selector type '{etype}'")
 
@@ -657,15 +692,20 @@ async def create_simple_firewall_policy(policy: Dict[str, Any], confirm: bool = 
     # --- Step 3: build controller payload ----------------------------------
     payload: Dict[str, Any] = {
         "name": pol["name"],
-        "ruleset": pol["ruleset"],
-        "action": pol["action"].lower(),
+        "action": pol["action"].upper(),
         "index": pol.get("index", 3000),  # fall-back index
         "enabled": pol.get("enabled", True),
         "logging": pol.get("log", False),
         "protocol": pol.get("protocol", "all"),
-        # sane defaults for connection states (inclusive all)
-        "connection_state_type": "inclusive",
-        "connection_states": ["new", "established", "related", "invalid"],
+        "connection_state_type": "ALL",
+        "connection_states": [],
+        "ip_version": "BOTH",
+        "icmp_typename": "ANY",
+        "icmp_v6_typename": "ANY",
+        "match_ip_sec": False,
+        "match_opposite_protocol": False,
+        "create_allow_respond": False,
+        "schedule": {"mode": "ALWAYS"},
         "source": src_ep,
         "destination": dst_ep,
     }
